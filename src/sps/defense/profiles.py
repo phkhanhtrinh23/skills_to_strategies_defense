@@ -83,7 +83,8 @@ class ProfileStore:
         columns = []
         for key in self.keys:
             columns.append(np.concatenate([record[key] for record in score_records]))
-        matrix = np.corrcoef(np.asarray(columns))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            matrix = np.corrcoef(np.asarray(columns))
         self.complementarity = np.nan_to_num(matrix, nan=0.0)
         np.fill_diagonal(self.complementarity, 1.0)
 

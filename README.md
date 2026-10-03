@@ -34,6 +34,18 @@ standard interaction files under `data/raw/<dataset>/`; see
 `docs/DATASETS.md`. Paths in configuration files are repository-relative and
 can be overridden with command-line flags.
 
+To exercise SPS with the separately provided attack implementation, make that
+package importable in the active environment and run:
+
+```bash
+pytest tests/test_agas_attack_integration.py -v
+```
+
+The integration drives its real coordinator, workers, action sanitization,
+memory, recommender environment, and episode runner with an offline deterministic
+completion stub. No API credentials or network calls are required. If the
+optional attack package is absent, this single integration test is skipped.
+
 ## Reproduce the paper artifacts
 
 ```bash
