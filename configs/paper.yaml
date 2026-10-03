@@ -1,0 +1,43 @@
+run:
+  mode: benchmark
+  seed: 2026
+  seeds: [2026, 2027, 2028, 2029, 2030]
+  output_dir: artifacts/results
+data:
+  datasets: [ml-100k, ml-1m, douban]
+  root: data/raw
+  test_ratio: 0.2
+model:
+  names: [gmf, lightgcn, xsimgcl]
+  backend: torch
+  embedding_dim: 64
+  epochs: 100
+  learning_rate: 0.001
+attack:
+  names: [agentic, agent4sr, clear, goat, aush, poisonrec, random, average, bandwagon]
+  fake_users: 50
+  profile_budget_movielens: 30
+  profile_budget_douban: 50
+  targets: 5
+  rounds: 200
+  adapt_every: 10
+  knowledge: black_box
+defense:
+  names: [fap, rdma, graphrfi, dhagcn, semanticshield, llm-mad, multiview, sps]
+  budget_ms: 80
+  workers: 6
+  fpr_cap: 0.05
+  trust_rate: 0.18
+  trust_threshold: 0.5
+  window: 10
+  drift_threshold: 0.05
+  lambda_cost: 0.004
+  lambda_overlap: 0.08
+  planner: deterministic
+calibration:
+  runs: 20000
+  batch_size: 4096
+  profile_path: artifacts/calibration/profiles.json
+evaluation:
+  top_k: 50
+  bootstrap_samples: 2000

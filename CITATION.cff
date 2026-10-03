@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+title: "SPS: Skills--Profiles--Strategies Defense"
+message: "If you use this software, please cite the associated paper."
+type: software
+version: 0.1.0
+date-released: 2026-10-03
+authors:
+  - family-names: Nguyen
+    given-names: Thanh Tam
+  - family-names: Pham
+    given-names: Trinh
+  - family-names: Tran
+    given-names: Xuan Huong
+  - family-names: Yin
+    given-names: Hongzhi
+  - family-names: Nguyen
+    given-names: Quoc Viet Hung
+license: MIT
+

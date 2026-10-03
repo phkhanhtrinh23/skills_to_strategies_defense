@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.venv/
+dist/
+build/
+*.egg-info/
+data/raw/
+data/processed/
+checkpoints/
+artifacts/results/**
+artifacts/calibration/**
+artifacts/figures/*.png
+artifacts/figures/*.pdf
+artifacts/tables/*.tex
+!artifacts/**/.gitkeep
