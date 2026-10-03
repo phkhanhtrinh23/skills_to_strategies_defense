@@ -1,4 +1,4 @@
-# SPS: Skills--Profiles--Strategies defense
+# SPS: Skills-Profiles-Strategies defense
 
 This is the reference implementation for an adaptive defense against shilling
 attacks in recommender systems. SPS selects complementary detector skills under
