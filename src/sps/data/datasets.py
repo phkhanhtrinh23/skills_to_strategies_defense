@@ -51,24 +51,28 @@ def load_interactions(
 ) -> InteractionData:
     """Load CSV/TSV interactions and remap arbitrary IDs to dense indices."""
     source = Path(path)
-    frame = pd.read_csv(source, sep=sep or ("\t" if source.suffix == ".tsv" else ","))
+    frame = pd.read_csv(
+        source,
+        sep=sep or ("\t" if source.suffix == ".tsv" else ","),
+        dtype={user_col: str, item_col: str},
+    )
     missing = {user_col, item_col} - set(frame.columns)
     if missing:
         raise ValueError(f"missing required columns: {sorted(missing)}")
-    users = sorted(frame[user_col].astype(str).unique())
-    items = sorted(frame[item_col].astype(str).unique())
-    user_index = {value: index for index, value in enumerate(users)}
-    item_index = {value: index for index, value in enumerate(items)}
+    user_values = frame[user_col].astype(str).to_numpy()
+    item_values = frame[item_col].astype(str).to_numpy()
+    users, user_rows = np.unique(user_values, return_inverse=True)
+    items, item_cols = np.unique(item_values, return_inverse=True)
     matrix = np.zeros((len(users), len(items)), dtype=np.float32)
     timestamps = np.zeros_like(matrix, dtype=np.int64)
-    has_time = timestamp_col in frame
-    for offset, row in enumerate(frame.itertuples(index=False)):
-        values = row._asdict()
-        user = user_index[str(values[user_col])]
-        item = item_index[str(values[item_col])]
-        matrix[user, item] = 1
-        timestamps[user, item] = int(values[timestamp_col]) if has_time else offset + 1
-    return InteractionData(matrix, timestamps, users, items)
+    matrix[user_rows, item_cols] = 1
+    # Without a timestamp column, file order stands in for time.
+    if timestamp_col in frame:
+        times = frame[timestamp_col].to_numpy(dtype=np.int64)
+    else:
+        times = np.arange(1, len(frame) + 1, dtype=np.int64)
+    timestamps[user_rows, item_cols] = times
+    return InteractionData(matrix, timestamps, users.tolist(), items.tolist())
 
 
 def split_leave_one_out(data: InteractionData) -> tuple[np.ndarray, np.ndarray]:

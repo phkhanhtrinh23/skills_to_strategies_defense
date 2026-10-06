@@ -5,6 +5,7 @@ import json
 
 from sps.calibration import calibrate_profiles
 from sps.config import load_config
+from sps.data.prepare import SOURCES, prepare_dataset
 from sps.experiments import EXPERIMENTS, run_experiment
 from sps.preflight import preflight
 from sps.reporting import build_report
@@ -17,6 +18,11 @@ def parser() -> argparse.ArgumentParser:
     validate.add_argument("--config", required=True)
     check = commands.add_parser("preflight")
     check.add_argument("--config", required=True)
+    prepare = commands.add_parser("prepare-data")
+    prepare.add_argument("--dataset", required=True, choices=sorted(SOURCES))
+    prepare.add_argument("--archive", required=True)
+    prepare.add_argument("--root", default="data/raw")
+    prepare.add_argument("--no-verify", action="store_true")
     calibrate = commands.add_parser("calibrate")
     calibrate.add_argument("--config", required=True)
     calibrate.add_argument("--output", required=True)
@@ -40,6 +46,8 @@ def main(argv: list[str] | None = None) -> int:
         status = preflight(load_config(args.config))
         print(json.dumps(status, indent=2))
         return 1 if status["missing"] else 0
+    elif args.command == "prepare-data":
+        print(prepare_dataset(args.dataset, args.archive, args.root, verify=not args.no_verify))
     elif args.command == "calibrate":
         config = load_config(args.config)
         if args.runs is not None:
