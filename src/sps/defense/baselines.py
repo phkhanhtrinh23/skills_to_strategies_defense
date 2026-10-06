@@ -48,3 +48,18 @@ class BaselineDefense:
         prediction = (score > self.threshold).astype(np.int8)
         cost = sum(self.catalog[key].cost_ms for key in self.keys)
         return DefenseOutput(score, prediction, list(self.keys), self.name, cost)
+
+
+class NoDefense:
+    """Control condition that retains every account and incurs no detector cost."""
+
+    name = "none"
+
+    def calibrate(self, observations: list[RoundObservation], labels: list[np.ndarray]) -> None:
+        return None
+
+    def run_round(
+        self, observation: RoundObservation, labels: np.ndarray | None = None
+    ) -> DefenseOutput:
+        scores = np.zeros(observation.matrix.shape[0], dtype=float)
+        return DefenseOutput(scores, scores.astype(np.int8), [], "no_defense", 0.0)

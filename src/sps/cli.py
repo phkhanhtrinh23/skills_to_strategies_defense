@@ -6,6 +6,7 @@ import json
 from sps.calibration import calibrate_profiles
 from sps.config import load_config
 from sps.experiments import EXPERIMENTS, run_experiment
+from sps.preflight import preflight
 from sps.reporting import build_report
 
 
@@ -14,9 +15,12 @@ def parser() -> argparse.ArgumentParser:
     commands = result.add_subparsers(dest="command", required=True)
     validate = commands.add_parser("validate-config")
     validate.add_argument("--config", required=True)
+    check = commands.add_parser("preflight")
+    check.add_argument("--config", required=True)
     calibrate = commands.add_parser("calibrate")
     calibrate.add_argument("--config", required=True)
     calibrate.add_argument("--output", required=True)
+    calibrate.add_argument("--runs", type=int)
     run = commands.add_parser("run")
     run.add_argument("--config", required=True)
     run.add_argument("--experiment", required=True, choices=sorted(EXPERIMENTS))
@@ -32,8 +36,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "validate-config":
         config = load_config(args.config)
         print(json.dumps(config, indent=2))
+    elif args.command == "preflight":
+        status = preflight(load_config(args.config))
+        print(json.dumps(status, indent=2))
+        return 1 if status["missing"] else 0
     elif args.command == "calibrate":
-        print(calibrate_profiles(load_config(args.config), args.output))
+        config = load_config(args.config)
+        if args.runs is not None:
+            config.setdefault("calibration", {})["runs"] = args.runs
+        print(calibrate_profiles(config, args.output))
     elif args.command == "run":
         output = run_experiment(load_config(args.config), args.experiment, args.output)
         print(output)

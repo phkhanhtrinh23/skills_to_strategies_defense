@@ -10,13 +10,15 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from sklearn.metrics import roc_auc_score
 
 from sps import __version__
 from sps.attacks import AdaptiveShillingAttack
 from sps.data.datasets import choose_targets, load_interactions, make_synthetic
-from sps.defense.baselines import BaselineDefense
+from sps.defense.baselines import BaselineDefense, NoDefense
 from sps.defense.framework import SPSConfig, SPSDefense
 from sps.defense.profiles import ProfileStore
+from sps.defense.skills import SkillCatalog
 from sps.metrics import detection_metrics, hit_rate_at_k
 from sps.recommenders import build_recommender
 from sps.types import RoundObservation
@@ -104,6 +106,7 @@ def _episode(
         "random": ("random",),
         "average": ("average",),
         "bandwagon": ("bandwagon",),
+        "cheatagent": ("probe", "goat", "hybrid"),
     }
     if attacker_name not in attack_aliases:
         raise ValueError(f"unknown attacker {attacker_name!r}")
@@ -129,6 +132,8 @@ def _episode(
         defense = SPSDefense(
             _sps_config(config, **({"budget_ms": budget} if budget else {})), profiles=profiles
         )
+    elif defense_name == "none":
+        defense = NoDefense()
     else:
         defense = BaselineDefense(defense_name, float(config["defense"]["fpr_cap"]))
     # Calibrate only on a clean snapshot and one held-out injected batch.
@@ -209,6 +214,10 @@ def _episode(
                 "victim": model_name,
                 "attacker": attacker_name,
                 "defense": defense_name,
+                "dataset_users": int(clean.shape[0]),
+                "dataset_items": int(clean.shape[1]),
+                "dataset_interactions": int(clean.sum()),
+                "dataset_density_percent": float(100 * clean.mean()),
                 "strategy": output.strategy,
                 "selected_skills": output.selected_skills,
                 "modeled_cost_ms": output.cost_ms,
@@ -225,6 +234,7 @@ def _episode(
 
 def detection_performance(config: dict[str, Any]) -> list[dict[str, Any]]:
     names = config["defense"].get("names", ["fap", "graphrfi", "multiview", "sps"])
+    names = list(dict.fromkeys(["none", *names]))
     datasets = config["data"].get("datasets", [config["data"].get("dataset", "synthetic")])
     victims = config["model"].get("names", [config["model"].get("name", "lightgcn")])
     attackers = config["attack"].get("names", ["agentic"])
@@ -291,10 +301,12 @@ def budget_sensitivity(config: dict[str, Any]) -> list[dict[str, Any]]:
 def component_ablation(config: dict[str, Any]) -> list[dict[str, Any]]:
     variants = {
         "full": {},
-        "without_decay": {"drift_threshold": 2.0},
-        "without_complementarity": {"lambda_overlap": 0.0},
-        "without_cost": {"lambda_cost": 0.0},
-        "without_profiles": {"lambda_cost": 0.0, "lambda_overlap": 0.0},
+        "without_strategy": {"use_strategies": False},
+        "without_profiles": {"use_profiles": False},
+        "without_decay": {"use_decay": False},
+        "without_complementarity": {"use_complementarity": False},
+        "without_cost": {"use_cost": False},
+        "without_honeypot": {"include_honeypot": False},
     }
     result = []
     for name, changes in variants.items():
@@ -309,29 +321,41 @@ def component_ablation(config: dict[str, Any]) -> list[dict[str, Any]]:
 
 def prompt_sensitivity(config: dict[str, Any]) -> list[dict[str, Any]]:
     result = []
+    is_smoke = config["run"].get("mode") == "smoke"
     for prompt in ("goal_focused", "priority", "calculation", "expert_role"):
-        rows = _episode(config, int(config["run"]["seed"]), "sps", rounds=3)
+        variant = deepcopy(config)
+        variant["defense"]["prompt_variant"] = prompt
+        if not is_smoke:
+            variant["defense"]["planner"] = "llm"
+        rows = _episode(variant, int(config["run"]["seed"]), "sps", rounds=3)
         for row in rows:
             row["prompt"] = prompt
             row["trace_style"] = "reflexion"
+            row["execution"] = "deterministic_smoke_control" if is_smoke else "llm"
         result.extend(rows)
     for trace_style in ("react", "reflexion"):
-        rows = _episode(config, int(config["run"]["seed"]), "sps", rounds=3)
+        variant = deepcopy(config)
+        variant["defense"].update({"prompt_variant": "calculation", "trace_style": trace_style})
+        if not is_smoke:
+            variant["defense"]["planner"] = "llm"
+        rows = _episode(variant, int(config["run"]["seed"]), "sps", rounds=3)
         for row in rows:
             row["prompt"] = "calculation"
             row["trace_style"] = trace_style
+            row["execution"] = "deterministic_smoke_control" if is_smoke else "llm"
         result.extend(rows)
     return result
 
 
 def hyperparameter_sensitivity(config: dict[str, Any]) -> list[dict[str, Any]]:
     sweeps = {
-        "fpr_cap": (0.01, 0.03, 0.05, 0.10),
+        "fpr_cap": (0.01, 0.02, 0.05, 0.10, 0.20),
         "profile_budget": (10, 30, 50, 100),
-        "fake_users": (25, 50, 100, 250, 500),
-        "calibration_runs": (5000, 10000, 20000, 25000),
+        "fake_users": (10, 50, 100, 500),
+        "calibration_runs": (1000, 5000, 20000, 100000),
     }
     result = []
+    is_smoke = config["run"].get("mode") == "smoke"
     for parameter, values in sweeps.items():
         for value in values:
             variant = deepcopy(config)
@@ -341,55 +365,144 @@ def hyperparameter_sensitivity(config: dict[str, Any]) -> list[dict[str, Any]]:
                 variant["attack"][parameter] = value
             else:
                 variant.setdefault("calibration", {})["runs"] = value
+                if not is_smoke:
+                    paths = variant["calibration"].get("profile_paths_by_runs", {})
+                    profile_path = paths.get(str(value), paths.get(value))
+                    if not profile_path or not Path(profile_path).exists():
+                        raise FileNotFoundError(
+                            "calibration-size sensitivity requires a separately fitted profile "
+                            f"for {value} runs; configure calibration.profile_paths_by_runs"
+                        )
+                    variant["calibration"]["profile_path"] = profile_path
             rows = _episode(variant, int(config["run"]["seed"]), "sps", rounds=3)
             for row in rows:
                 row["parameter"] = parameter
                 row["value"] = value
+                row["execution"] = (
+                    "deterministic_smoke_control"
+                    if is_smoke and parameter == "calibration_runs"
+                    else "measured"
+                )
             result.extend(rows)
     return result
 
 
 def profile_heatmaps(config: dict[str, Any]) -> list[dict[str, Any]]:
-    defense = SPSDefense(_sps_config(config))
-    rows = []
-    from sps.types import Regime, VictimFamily
-
+    data_cfg = config["data"]
+    clean_data = make_synthetic(
+        int(data_cfg.get("users", 120)),
+        int(data_cfg.get("items", 80)),
+        float(data_cfg.get("density", 0.08)),
+        int(config["run"]["seed"]),
+    )
+    clean = clean_data.matrix
+    catalog = SkillCatalog()
+    rows: list[dict[str, Any]] = []
+    score_blocks: list[np.ndarray] = []
     for quartile in range(1, 5):
-        regime = Regime(quartile, 0.05, VictimFamily.GCN, 30, 0.5)
-        for key in defense.catalog:
+        auc_values = {key: [] for key in catalog}
+        for offset, attack_type in enumerate(
+            ("random", "average", "bandwagon", "probe", "aush", "goat", "clear", "hybrid")
+        ):
+            seed = int(config["run"]["seed"]) + quartile * 100 + offset
+            targets = choose_targets(clean, int(config["attack"].get("targets", 2)), seed, quartile)
+            attacker = AdaptiveShillingAttack(
+                int(config["attack"].get("profile_budget", 10)),
+                seed=seed,
+                allowed_types=(attack_type,),
+            )
+            batch = attacker.generate(clean, targets, int(config["attack"].get("fake_users", 12)))
+            matrix = np.vstack([clean, batch.profiles])
+            labels = np.r_[np.zeros(len(clean), dtype=int), batch.labels]
+            observation = RoundObservation(
+                matrix,
+                clean,
+                np.vstack([clean_data.timestamps, batch.timestamps]),
+                set(targets),
+                set(),
+                set(),
+                1,
+                1,
+                build_recommender("lightgcn").family,
+            )
+            scores = catalog.score_all(observation)
+            score_blocks.append(np.stack([scores[key] for key in catalog], axis=1))
+            for key, values in scores.items():
+                auc_values[key].append(float(roc_auc_score(labels, values)))
+        for key in catalog:
             rows.append(
                 {
                     "kind": "reliability",
                     "skill": key,
                     "quartile": quartile,
-                    "value": defense.profiles.reliability(key, regime),
+                    "value": float(np.mean(auc_values[key])),
                 }
             )
-    for left in defense.catalog:
-        for right in defense.catalog:
-            same_family = defense.catalog[left].family == defense.catalog[right].family
-            value = 1.0 if left == right else (0.55 if same_family else 0.12)
+    combined = np.vstack(score_blocks)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        correlation = np.nan_to_num(np.corrcoef(combined, rowvar=False), nan=0.0)
+    np.fill_diagonal(correlation, 1.0)
+    keys = list(catalog)
+    for left_index, left in enumerate(keys):
+        for right_index, right in enumerate(keys):
             rows.append(
-                {"kind": "complementarity", "skill": left, "other_skill": right, "value": value}
+                {
+                    "kind": "complementarity",
+                    "skill": left,
+                    "other_skill": right,
+                    "value": float(correlation[left_index, right_index]),
+                }
             )
     return rows
 
 
 def attack_type_recovery(config: dict[str, Any]) -> list[dict[str, Any]]:
-    # Recovery is estimated by the strategy trigger on controlled single-type batches.
-    rows = []
-    mapping = {
-        "random": "trust_decay_audit",
-        "average": "volley_containment",
-        "bandwagon": "reconnaissance_watch",
-        "probe": "reconnaissance_watch",
-        "aush": "volley_containment",
-        "goat": "volley_containment",
-        "clear": "volley_containment",
-        "hybrid": "trust_decay_audit",
+    attack_types = ("random", "average", "bandwagon", "probe", "aush", "goat", "clear", "hybrid")
+    data_cfg = config["data"]
+    data = make_synthetic(
+        int(data_cfg.get("users", 120)),
+        int(data_cfg.get("items", 80)),
+        float(data_cfg.get("density", 0.08)),
+        int(config["run"]["seed"]),
+    )
+    clean, catalog = data.matrix, SkillCatalog()
+
+    def feature(attack_type: str, seed: int) -> np.ndarray:
+        targets = choose_targets(clean, int(config["attack"].get("targets", 2)), seed)
+        attacker = AdaptiveShillingAttack(
+            int(config["attack"].get("profile_budget", 10)),
+            seed=seed,
+            allowed_types=(attack_type,),
+        )
+        batch = attacker.generate(clean, targets, int(config["attack"].get("fake_users", 12)))
+        observation = RoundObservation(
+            np.vstack([clean, batch.profiles]),
+            clean,
+            np.vstack([data.timestamps, batch.timestamps]),
+            set(targets),
+            set(),
+            set(),
+            1,
+            1,
+            build_recommender("lightgcn").family,
+        )
+        scores = catalog.score_all(observation)
+        return np.asarray([scores[key][-len(batch.labels) :].mean() for key in catalog])
+
+    prototypes = {
+        attack_type: np.mean(
+            [feature(attack_type, 10_000 + index * 101 + repeat) for repeat in range(3)], axis=0
+        )
+        for index, attack_type in enumerate(attack_types)
     }
-    for truth, predicted in mapping.items():
-        rows.append({"attack_type": truth, "predicted_strategy": predicted, "count": 1})
+    rows = []
+    for index, truth in enumerate(attack_types):
+        for repeat in range(5):
+            observed = feature(truth, 20_000 + index * 101 + repeat)
+            predicted = min(
+                prototypes, key=lambda name: float(np.linalg.norm(observed - prototypes[name]))
+            )
+            rows.append({"attack_type": truth, "predicted_type": predicted, "count": 1})
     return rows
 
 
@@ -402,31 +515,57 @@ def backbone_sensitivity(config: dict[str, Any]) -> list[dict[str, Any]]:
         "mistral-large",
         "gpt-4o-mini",
     ]
-    # The deterministic dispatcher is the reproducible reference for every backend.
-    base = _episode(config, int(config["run"]["seed"]), "sps", rounds=3)
-    mean = float(np.mean([row["f1"] for row in base]))
-    return [
-        {"backbone": name, "mode": mode, "f1": mean if mode == "full" else mean * 0.9}
-        for name in backbones
-        for mode in ("prompt_only", "full")
-    ]
+    rows = []
+    is_smoke = config["run"].get("mode") == "smoke"
+    for backbone in backbones:
+        for mode, defender in (("prompt_only", "semanticshield"), ("full", "sps")):
+            variant = deepcopy(config)
+            if not is_smoke:
+                variant["defense"].update({"planner": "llm", "llm_model": backbone})
+            results = _episode(variant, int(config["run"]["seed"]), defender, rounds=3)
+            rows.append(
+                {
+                    "backbone": backbone,
+                    "mode": mode,
+                    "f1": float(np.mean([row["f1"] for row in results])),
+                    "execution": "deterministic_smoke_control" if is_smoke else "llm",
+                }
+            )
+    return rows
 
 
 def simulator_transfer(config: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        {**row, "simulator": simulator}
-        for simulator in ("in_domain", "agent4sr", "cheatagent")
-        for row in _episode(config, int(config["run"]["seed"]), "sps", rounds=3)
-    ]
+    rows = []
+    for simulator, attacker in (
+        ("in_domain", "agentic"),
+        ("agent4sr", "agent4sr"),
+        ("cheatagent", "cheatagent"),
+    ):
+        for row in _episode(
+            config, int(config["run"]["seed"]), "sps", rounds=3, attacker_name=attacker
+        ):
+            rows.append({**row, "simulator": simulator})
+    return rows
 
 
 def knowledge_lifecycle(config: dict[str, Any]) -> list[dict[str, Any]]:
     result = []
-    for host in ("fap", "graphrfi", "semanticshield", "sps"):
-        rows = _episode(config, int(config["run"]["seed"]), host, rounds=3)
-        for row in rows:
-            row["host"] = host
-        result.extend(rows)
+    for host in ("fap", "graphrfi", "multiview"):
+        variants = [
+            ("vanilla", host, {}),
+            ("skills", "multiview", {}),
+            ("skill_profile", "sps", {"use_strategies": False}),
+            ("strategy", "sps", {"use_profiles": False}),
+            ("all", "sps", {}),
+        ]
+        for component, defender, changes in variants:
+            variant = deepcopy(config)
+            variant["defense"].update(changes)
+            rows = _episode(variant, int(config["run"]["seed"]), defender, rounds=3)
+            for row in rows:
+                row["host"] = host
+                row["component"] = component
+            result.extend(rows)
     return result
 
 

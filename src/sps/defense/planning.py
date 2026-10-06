@@ -34,6 +34,8 @@ class OpenAICompatiblePlanner:
         base_url: str | None = None,
         api_key: str | None = None,
         temperature: float = 0.0,
+        prompt_variant: str = "goal_focused",
+        trace_style: str = "reflexion",
     ):
         try:
             from openai import OpenAI
@@ -41,6 +43,8 @@ class OpenAICompatiblePlanner:
             raise ImportError("Install the LLM extra with `pip install -e '.[llm]'`.") from error
         self.model = model
         self.temperature = temperature
+        self.prompt_variant = prompt_variant
+        self.trace_style = trace_style
         self.client = OpenAI(
             base_url=base_url or os.getenv("OPENAI_BASE_URL"),
             api_key=api_key or os.getenv("OPENAI_API_KEY"),
@@ -66,6 +70,12 @@ class OpenAICompatiblePlanner:
             "validator_delta": observation.validator_score - observation.previous_validator_score,
             "recent_volley": observation.recent_volley,
         }
+        variant_instruction = {
+            "goal_focused": "Prioritize minimizing successful shilling under the FPR cap.",
+            "priority": "Select the earliest applicable high-priority strategy.",
+            "calculation": "Compare cumulative reliability, cost, and observable signal strength.",
+            "expert_role": "Reason as a recommender-system security analyst.",
+        }.get(self.prompt_variant, "Apply the published SPS dispatch rules.")
         response = self.client.chat.completions.create(
             model=self.model,
             temperature=self.temperature,
@@ -74,6 +84,7 @@ class OpenAICompatiblePlanner:
                 {
                     "role": "system",
                     "content": (
+                        f"{variant_instruction} Trace style: {self.trace_style}. "
                         "Select exactly one SPS strategy using first-match priority: "
                         "honeypot_trap, reconnaissance_watch, volley_containment, "
                         "stealth_reset_counter, trust_decay_audit. Return JSON with key strategy."

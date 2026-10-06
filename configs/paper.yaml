@@ -33,11 +33,19 @@ defense:
   drift_threshold: 0.05
   lambda_cost: 0.004
   lambda_overlap: 0.08
-  planner: deterministic
+  planner: llm
+  llm_model: qwen2.5-32b-instruct
+  prompt_variant: goal_focused
+  trace_style: reflexion
 calibration:
   runs: 20000
   batch_size: 4096
   profile_path: artifacts/calibration/profiles.json
+  profile_paths_by_runs:
+    "1000": artifacts/calibration/profiles_1000.json
+    "5000": artifacts/calibration/profiles_5000.json
+    "20000": artifacts/calibration/profiles_20000.json
+    "100000": artifacts/calibration/profiles_100000.json
 evaluation:
   top_k: 50
   bootstrap_samples: 2000

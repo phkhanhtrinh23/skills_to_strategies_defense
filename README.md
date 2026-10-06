@@ -25,6 +25,7 @@ network access or credentials.
 ```bash
 pytest
 sps validate-config --config configs/smoke.yaml
+sps preflight --config configs/smoke.yaml
 sps run --config configs/smoke.yaml --experiment detection-performance
 sps report --results artifacts/results --output artifacts
 ```
@@ -59,6 +60,10 @@ Before the benchmark grid, fit the paper's offline skill profiles:
 sps calibrate --config configs/paper.yaml --output artifacts/calibration/profiles.json
 ```
 
+Run `sps preflight --config configs/paper.yaml` before a benchmark. It checks
+datasets, calibration profiles, PyTorch, and LLM credentials and exits nonzero
+when required inputs are missing.
+
 Individual experiments have descriptive names rather than paper section
 numbers:
 
@@ -79,6 +84,15 @@ numbers:
 Every result directory contains `manifest.json` with the resolved configuration,
 package versions, seed, platform, and source revision. Figures and LaTeX tables
 are generated from raw result records, never from hard-coded paper values.
+
+`smoke` mode verifies that every paper-named figure and table can be generated;
+it does not reproduce the published numbers. Records that cannot exercise a
+real external dependency in smoke mode are explicitly marked
+`deterministic_smoke_control`. Benchmark mode requires the original processed
+splits, calibrated profile files, the configured OpenAI-compatible LLM endpoint,
+and third-party attack implementations/traces. Clean-room `*-like` baselines
+and local transfer generators validate the interfaces but must not be presented
+as exact reproductions of unavailable third-party implementations.
 
 See [SCOPE.md](SCOPE.md) for the exact implementation boundary and
 [docs/REPRODUCING.md](docs/REPRODUCING.md) for the full workflow. The mapping

@@ -60,6 +60,24 @@ ROLE_FAMILIES = {
     Role.REST: set(),
 }
 
+ROLE_NAMES = {
+    Role.PROFILE_AUDITOR: "Profile-Auditor",
+    Role.GROUP_INVESTIGATOR: "Group-Investigator",
+    Role.SEQUENCE_ANALYST: "Sequence-Analyst",
+    Role.HONEYPOT_OPERATOR: "Honeypot-Operator",
+    Role.TRUST_UPDATER: "Trust-Updater",
+    Role.REST: "Rest",
+}
+
+ROLE_COSTS_MS = {
+    Role.PROFILE_AUDITOR: 1.5,
+    Role.GROUP_INVESTIGATOR: 6.0,
+    Role.SEQUENCE_ANALYST: 15.3,
+    Role.HONEYPOT_OPERATOR: 0.3,
+    Role.TRUST_UPDATER: 2.1,
+    Role.REST: 0.0,
+}
+
 
 def dispatch(
     observation: RoundObservation,

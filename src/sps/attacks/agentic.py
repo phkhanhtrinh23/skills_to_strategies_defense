@@ -145,7 +145,10 @@ class AdaptiveShillingAttack:
         elif kind == "probe":
             middle = pool[np.argsort(popularity[pool])]
             start = max(0, len(middle) // 3)
-            filler = self.rng.choice(middle[start:], filler_count, replace=False)
+            candidates = middle[start:]
+            if len(candidates) < filler_count:
+                candidates = pool
+            filler = self.rng.choice(candidates, filler_count, replace=False)
         elif kind in {"aush", "goat", "clear"}:
             center = int(self.rng.choice(pool))
             distance = np.abs(popularity[pool] - popularity[center])

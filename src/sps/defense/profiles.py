@@ -21,13 +21,14 @@ class SkillProfile:
     history_x: list[np.ndarray] = field(default_factory=list)
     history_auc: list[float] = field(default_factory=list)
 
-    def reliability(self, regime: Regime) -> float:
+    def reliability(self, regime: Regime, apply_decay: bool = True) -> float:
         if self.regressor is not None and len(self.history_auc) >= 8:
             value = float(self.regressor.predict(regime.vector()[None, :])[0])
         else:
             # Family-specific quartile effects are initialized during construction.
             value = self.base_auc
-        return float(np.clip(value * (1 - self.decay_rate) ** self.counter, 0.0, 1.0))
+        decay = (1 - self.decay_rate) ** self.counter if apply_decay else 1.0
+        return float(np.clip(value * decay, 0.0, 1.0))
 
     def observe(self, regime: Regime, labels: np.ndarray, scores: np.ndarray) -> None:
         if len(np.unique(labels)) < 2:
@@ -64,9 +65,9 @@ class ProfileStore:
         self.complementarity = np.eye(len(keys), dtype=float)
         self.keys = keys
 
-    def reliability(self, key: str, regime: Regime) -> float:
+    def reliability(self, key: str, regime: Regime, apply_decay: bool = True) -> float:
         profile = self.profiles[key]
-        base = profile.reliability(regime)
+        base = profile.reliability(regime, apply_decay=apply_decay)
         quartile = regime.popularity_quartile
         if key in {"k1", "k2", "k3"}:
             base += 0.05 * (2.5 - quartile)
@@ -97,6 +98,8 @@ class ProfileStore:
         lambda_cost: float,
         lambda_overlap: float,
         multipliers: dict[str, int] | None = None,
+        use_reliability: bool = True,
+        use_decay: bool = True,
     ) -> list[str]:
         selected: list[str] = []
         remaining = list(dict.fromkeys(candidates))
@@ -107,11 +110,10 @@ class ProfileStore:
             for key in remaining:
                 effective_cost = costs[key] * max(1, multipliers.get(key, 1))
                 overlap = sum(abs(self.correlation(key, other)) for other in selected)
-                value = (
-                    self.reliability(key, regime)
-                    - lambda_cost * effective_cost
-                    - lambda_overlap * overlap
+                reliability = (
+                    self.reliability(key, regime, apply_decay=use_decay) if use_reliability else 1.0
                 )
+                value = reliability - lambda_cost * effective_cost - lambda_overlap * overlap
                 ranked.append((value, key, effective_cost))
             _, key, effective_cost = max(ranked, key=lambda row: (row[0], -int(row[1][1:])))
             remaining.remove(key)

@@ -187,6 +187,20 @@ class SkillCatalog:
             key: Skill(key, name, family, cost, scorer)
             for key, name, family, cost, scorer in specifications
         }
+        self.cards = {
+            "k1": ("strong", "mid", "strong", "strong", "strong"),
+            "k2": ("strong", "mid", "strong", "strong", "strong"),
+            "k3": ("strong", "mid", "strong", "strong", "strong"),
+            "k4": ("strong", "strong", "mid", "strong", "mid"),
+            "k5": ("strong", "strong", "strong", "mid", "strong"),
+            "k6": ("strong", "mid", "strong", "strong", "strong"),
+            "k7": ("strong", "strong", "mid", "mid", "mid"),
+            "k8": ("strong", "mid", "strong", "mid", "mid"),
+            "k9": ("mid", "mid", "mid", "weak", "mid"),
+            "k10": ("strong", "mid", "mid", "mid", "mid"),
+            "k11": ("strong", "mid", "mid", "mid", "weak"),
+            "k12": ("strong", "mid", "strong", "strong", "strong"),
+        }
 
     def __getitem__(self, key: str) -> Skill:
         return self.skills[key]
