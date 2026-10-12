@@ -30,6 +30,17 @@ class Regime:
     mean_support: float
     progress: float
 
+    @classmethod
+    def from_vector(cls, vector: np.ndarray) -> Regime:
+        families = (VictimFamily.MF, VictimFamily.GCN, VictimFamily.GCL)
+        return cls(
+            round(float(vector[0]) * 3) + 1,
+            float(vector[1]),
+            families[int(np.clip(round(vector[2] * 2), 0, 2))],
+            float(np.expm1(vector[3] * 5)),
+            float(vector[4]),
+        )
+
     def vector(self) -> np.ndarray:
         family = {VictimFamily.MF: 0.0, VictimFamily.GCN: 0.5, VictimFamily.GCL: 1.0}
         return np.asarray(
@@ -98,3 +109,22 @@ class DefenseOutput:
     strategy: str
     cost_ms: float
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PlatformFeedback:
+    """Online labels the platform reveals after a round (threat model, Sec. III-C).
+
+    ``audited`` are the sampled flagged users sent to moderation, ``audit_positive``
+    their confirmed-attacker outcomes. Decoy hits are read by the defender itself
+    from the observation. ``oracle_f1`` is filled only for the oracle-trigger
+    reference run and is never read by the default proxy trigger.
+    """
+
+    audited: np.ndarray
+    audit_positive: np.ndarray
+    oracle_f1: float | None = None
+
+    @classmethod
+    def empty(cls) -> PlatformFeedback:
+        return cls(np.zeros(0, dtype=int), np.zeros(0, dtype=bool))

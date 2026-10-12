@@ -27,6 +27,10 @@ def parser() -> argparse.ArgumentParser:
     calibrate.add_argument("--config", required=True)
     calibrate.add_argument("--output", required=True)
     calibrate.add_argument("--runs", type=int)
+    calibrate.add_argument(
+        "--exclude",
+        help="leave one factor out of calibration, e.g. dataset=ml-1m, victim=gmf, attack=goat",
+    )
     run = commands.add_parser("run")
     run.add_argument("--config", required=True)
     run.add_argument("--experiment", required=True, choices=sorted(EXPERIMENTS))
@@ -52,7 +56,8 @@ def main(argv: list[str] | None = None) -> int:
         config = load_config(args.config)
         if args.runs is not None:
             config.setdefault("calibration", {})["runs"] = args.runs
-        print(calibrate_profiles(config, args.output))
+        exclude = dict([args.exclude.split("=", 1)]) if args.exclude else None
+        print(calibrate_profiles(config, args.output, exclude))
     elif args.command == "run":
         output = run_experiment(load_config(args.config), args.experiment, args.output)
         print(output)

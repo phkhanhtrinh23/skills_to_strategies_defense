@@ -25,27 +25,44 @@ attack:
 defense:
   names: [fap, rdma, graphrfi, dhagcn, semanticshield, llm-mad, multiview, sps]
   budget_ms: 80
-  workers: 6
   fpr_cap: 0.05
-  trust_rate: 0.18
-  trust_threshold: 0.5
-  window: 10
-  drift_threshold: 0.05
+  # Table S3 (validation-selected values)
+  bridge_threshold: 2       # theta_b
+  focal_threshold: 3        # kappa
+  validator_threshold: 0.08 # theta_s
+  drift_threshold: 0.05     # Delta_F
+  window: 10                # W
+  audit_fraction: 0.05      # a
   lambda_cost: 0.004
   lambda_overlap: 0.08
+  trust_rate: 0.18          # gamma_tau
+  propagation: 0.10         # gamma_p
+  # Skeptical Hold re-fit (App. B); b_max and the negative sample size are not
+  # stated in the paper.
+  intercept_bound: 0.1
+  negative_sample: 200
+  sh_trigger: proxy
   planner: llm
   llm_model: qwen2.5-32b-instruct
   prompt_variant: goal_focused
   trace_style: reflexion
 calibration:
-  runs: 20000
+  runs: 20000               # split 60/20/20 into calibration/validation/test runs
+  rounds_per_run: 200
   batch_size: 4096
+  history_cap: 20000
+  budgets:
+    movielens: [10, 30, 50]
+    douban: [20, 50, 100]
   profile_path: artifacts/calibration/profiles.json
   profile_paths_by_runs:
     "1000": artifacts/calibration/profiles_1000.json
     "5000": artifacts/calibration/profiles_5000.json
     "20000": artifacts/calibration/profiles_20000.json
     "100000": artifacts/calibration/profiles_100000.json
+  # Leave-one-out calibration-source transfer: sps calibrate --exclude <factor>
+  profile_paths_loo:
+    "dataset=ml-1m": artifacts/calibration/profiles_loo_dataset_ml-1m.json
 evaluation:
   top_k: 50
-  bootstrap_samples: 2000
+  bootstrap_samples: 10000

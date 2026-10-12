@@ -11,7 +11,9 @@ def test_detection_performance_writes_records_and_manifest(tmp_path):
     output = run_experiment(config, "detection-performance", tmp_path)
     records = json.loads((output / "records.json").read_text())
     manifest = json.loads((output / "manifest.json").read_text())
-    assert len(records) == 6
+    # 3 defenders x 2 rounds x 1 seed x 2 reserved target items (one target per episode).
+    assert len(records) == 12
     assert {row["defense"] for row in records} == {"none", "multiview", "sps"}
+    assert len({row["target"] for row in records}) == 2
     assert all(row["modeled_cost_ms"] >= 0 for row in records)
     assert manifest["experiment"] == "detection-performance"

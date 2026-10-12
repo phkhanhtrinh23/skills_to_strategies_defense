@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -16,7 +16,9 @@ class Strategy:
 
 STRATEGIES = {
     "honeypot_trap": Strategy(
-        "honeypot_trap", (Role.HONEYPOT_OPERATOR,) + (Role.TRUST_UPDATER,) * 4, ("k12",)
+        "honeypot_trap",
+        (Role.HONEYPOT_OPERATOR,) + (Role.TRUST_UPDATER,) * 4 + (Role.REST,),
+        ("k12",),
     ),
     "reconnaissance_watch": Strategy(
         "reconnaissance_watch",
@@ -69,44 +71,61 @@ ROLE_NAMES = {
     Role.REST: "Rest",
 }
 
+# Family charge of Table S2: the summed cost of a role's skills. Trust-Updater work
+# (propagation and trust update) is not charged to the labor budget.
 ROLE_COSTS_MS = {
     Role.PROFILE_AUDITOR: 1.5,
-    Role.GROUP_INVESTIGATOR: 6.0,
+    Role.GROUP_INVESTIGATOR: 23.0,
     Role.SEQUENCE_ANALYST: 15.3,
     Role.HONEYPOT_OPERATOR: 0.3,
-    Role.TRUST_UPDATER: 2.1,
+    Role.TRUST_UPDATER: 0.0,
     Role.REST: 0.0,
 }
 
 
+@dataclass(frozen=True)
+class TriggerThresholds:
+    """Validation-selected trigger values of Table S3."""
+
+    bridge: float = 2  # theta_b, RW: new bridge interactions
+    focal_users: float = 3  # kappa, VC: users on the highest-increment item
+    validator_drop: float = 0.08  # theta_s, SRC: validator-score drop
+
+    def scaled(self, name: str, factor: float) -> TriggerThresholds:
+        return replace(self, **{name: getattr(self, name) * factor})
+
+
 def dispatch(
-    observation: RoundObservation,
-    *,
-    bridge_threshold: int = 2,
-    burst_threshold: int = 3,
-    validator_drop: float = 0.08,
+    observation: RoundObservation, thresholds: TriggerThresholds | None = None
 ) -> Strategy:
     """Deterministic, auditable first-match dispatch over observable signals."""
+    thresholds = thresholds or TriggerThresholds()
     delta = observation.delta
     if observation.decoy_items and delta[:, sorted(observation.decoy_items)].sum() > 0:
         return STRATEGIES["honeypot_trap"]
     if (
         observation.bridge_items
-        and delta[:, sorted(observation.bridge_items)].sum() >= bridge_threshold
+        and delta[:, sorted(observation.bridge_items)].sum() >= thresholds.bridge
     ):
         return STRATEGIES["reconnaissance_watch"]
-    if observation.target_items:
-        per_user = delta[:, sorted(observation.target_items)].sum(axis=1)
-        if np.count_nonzero(per_user) >= burst_threshold:
+    if delta.size and delta.sum() > 0:
+        focal = int(np.argmax(delta.sum(axis=0)))
+        if np.count_nonzero(delta[:, focal]) >= thresholds.focal_users:
             return STRATEGIES["volley_containment"]
     drop = observation.validator_score - observation.previous_validator_score
-    if observation.recent_volley and drop <= -validator_drop:
+    if observation.recent_volley and drop <= -thresholds.validator_drop:
         return STRATEGIES["stealth_reset_counter"]
     return STRATEGIES["trust_decay_audit"]
 
 
 def skill_multipliers(strategy: Strategy) -> dict[str, int]:
+    """n_k(d_t): the number of role slots in the template whose family contains k."""
     result: dict[str, int] = {}
     for skill in strategy.candidates:
         result[skill] = sum(skill in ROLE_FAMILIES[role] for role in strategy.roles)
     return result
+
+
+def charge(cost_ms: float, multiplier: int) -> float:
+    """Labor charge max{1, n_k} c_k of Eq. (labour_budget)."""
+    return cost_ms * max(1, multiplier)

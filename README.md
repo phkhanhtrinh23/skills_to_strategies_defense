@@ -159,16 +159,42 @@ python scripts/build_report.py --results artifacts/results --output artifacts
 ```
 
 1. **Prepare the datasets** (section 3).
-2. **Calibrate** the offline skill profiles: reliability, decay and
-   complementarity. The sample-size sensitivity study also needs profiles
-   calibrated with 1,000, 5,000, 20,000 and 100,000 runs, saved to the paths
-   under `calibration.profile_paths_by_runs` in `configs/paper.yaml`. Pass
-   `--runs <n>` to `sps calibrate` to produce each one.
+2. **Calibrate** the offline skill profiles (App. E of the supplement).
+   `sps calibrate` writes `splits.json` next to the profile file. The split file
+   holds the targets of each split, the seed prefixes and every run:
+   - targets exclude the clean top-50 items and items with fewer than five
+     interactions;
+   - 15 candidates are drawn per popularity quartile and assigned 60/20/20 to
+     calibration, validation and test by SHA-256 order;
+   - 5 further targets per dataset are reserved for evaluation.
+
+   Each run is an adaptive episode of `rounds_per_run` rounds. The fitted fields
+   come from the calibration split only:
+   - θ<sup>auc</sup> is a gradient-boosted regressor over the regime descriptor;
+   - ρ is fitted from each run's AUC decline relative to its first round;
+   - Σ is the Pearson correlation of skill scores.
+
+   The test split is scored once, and the held-out error is stored as `test_mae`
+   in the profile file.
+
+   The sample-size study needs profiles calibrated with 1,000, 5,000, 20,000 and
+   100,000 runs (`--runs <n>`), saved to `calibration.profile_paths_by_runs`. The
+   leave-one-out transfer study needs one profile per held-out factor, fitted with
+   `--exclude dataset=ml-1m` (or `victim=…`, `attack=…`) and listed under
+   `calibration.profile_paths_loo`. At paper scale (20,000 runs × 200 rounds)
+   calibration is by far the most expensive step.
 3. **Run preflight.** It checks datasets, calibration profiles, PyTorch and LLM
    credentials, and exits non-zero if anything required is missing.
 4. **Run the benchmark grid.** `configs/paper.yaml` runs ML-100K, ML-1M and
-   Douban with victims GMF, LightGCN and XSimGCL, nine attacks, eight defenses
-   and five seeds (2026–2030).
+   Douban with victims GMF, LightGCN and XSimGCL, nine attacks and eight
+   defenses. Each cell has 25 episodes: seeds 2026–2030 × the 5 reserved target
+   items, with one target per episode. Deep-dive experiments use the headline
+   cell (ML-1M, LightGCN).
+   - **Labels.** Ground truth is used only for metrics. Each round the platform
+     audits each flagged user with probability `audit_fraction` (*a*), and
+     Skeptical Hold reads only those audit outcomes plus decoy hits.
+   - **Hit rate.** Post-defense HR@50 is computed once per episode: every user
+     flagged in any round is removed and the victim is re-trained.
 5. **Build the report.** Figures and LaTeX tables are generated from the raw
    records, never from hard-coded paper values.
 
@@ -198,19 +224,20 @@ Outputs go to `artifacts/figures/` and `artifacts/tables/`. The `fig_*` and
 
 | Experiment | Main outputs |
 |---|---|
-| `detection-performance` | `tab_datasets.tex`, `tab_main_results.tex`, `tab_cross_victim.tex`, `downstream_impact.tex`, `tab_compute_breakdown.tex`, `tab_coverage_rationale.tex`, `tab_hr_drop.tex` |
-| `adaptive-robustness` | `fig_adaptive.png`, `adaptive_robustness.tex`, `tab_robustness_whitebox.tex` |
+| `detection-performance` | `tab_datasets.tex`, `tab_main_results.tex`, `tab_cross_victim.tex`, `downstream_impact.tex`, `tab_coverage_rationale.tex`, `tab_hr_drop.tex`, `tab_fpr.tex`, `tab_perseed.tex`, `tab_paired_bootstrap.tex`, `tab_surrogate_diagnostics.tex` |
+| `adaptive-robustness` | `fig_adaptive.png` (includes AdaptiveMultiView), `adaptive_robustness.tex`, `tab_robustness_whitebox.tex` (includes the audit-fraction, oracle-trigger and no-SH rows) |
 | `cross-cell-robustness` | `tab_robustness_crosscell.tex` |
 | `component-ablation` | `tab_ablation.tex` |
 | `prompt-sensitivity` | `tab_prompt_sensitivity.tex`, `tab_prompt_engineering.tex` |
 | `hyperparameter-sensitivity` | `tab_hyperparam_sensitivity.tex` |
-| `budget-sensitivity` | `fig_budget.png` |
+| `trigger-sensitivity` | `tab_trigger_sensitivity.tex` (θ<sub>b</sub>, κ, θ<sub>s</sub>, Δ<sub>F</sub> at 0.5×, 1× and 2× across five attacks) |
+| `budget-sensitivity` | `fig_budget.png`, `budget_sensitivity.tex` (B ∈ {5, 10, 20, 30, 40, 41.6} ms, modeled charge and wall-clock) |
 | `profile-heatmaps` | `fig_reliability_heatmap.png` (AUC per popularity quartile), `fig_complementarity_matrix.png` (pairwise correlation of skill scores) |
-| `attack-type-recovery` | `fig_typemix_recovery.png` |
+| `strategy-adaptivity` | `tab_strategy_adaptivity.tex` (reference-rule agreement, invalid-output rate, TDA share, F1) |
 | `backbone-sensitivity` | `fig_llm_backbone.png` |
-| `simulator-transfer` | `tab_simulator_transfer.tex` |
+| `simulator-transfer` | `tab_simulator_transfer.tex` (with TDA fallback share; leave-one-out rows when configured) |
 | `knowledge-lifecycle` | `tab_reusability.tex` |
-| `compute-breakdown` | `records.json` only |
+| `compute-breakdown` | `tab_compute_breakdown.tex` (per-stage wall-clock and modeled charge, including uniform loading and TDA-only) |
 
 The prompt, hyperparameter and simulator results are also combined into
 `tab_sensitivity_combined.tex`. Method tables and the conceptual figures
@@ -229,12 +256,16 @@ you can render a subset during development.
 - The evaluation attacker, plus Random, Average, Bandwagon, Probe, AUSH-like,
   GOAT-like, CLeaR-like and Hybrid profile generators.
 - All twelve detector skills described in the paper.
-- Offline profile calibration, regime-conditional reliability, decay,
-  complementarity, cost-aware retrieval and bounded window refitting.
-- The six defender roles, five phase-dispatch strategies, Skeptical Hold
-  adaptation, evidence aggregation, trust updates and FPR-capped decisions.
-- FAP, RDMA, GraphRfi-like, DHAGCN-like, SemanticShield-like, LLM-MAD-like and
-  MultiView baselines behind one evaluation API.
+- The calibration protocol of App. E: `splits.json`, regime-conditional
+  reliability, per-round decay and complementarity, and held-out test error.
+- Cost-aware greedy retrieval, plus the App. D diagnostics (monotone rounds and
+  greedy-to-optimal ratio).
+- The six defender roles and five dispatch strategies.
+- Skeptical Hold driven by the observable proxy F1 of audits and decoy hits,
+  with a bounded intercept re-fit.
+- Evidence aggregation, propagation, trust updates and FPR-capped decisions.
+- FAP, RDMA, GraphRfi-, DHAGCN-, SemanticShield- and LLM-MAD-proxies,
+  MultiView, and AdaptiveMultiView behind one evaluation API.
 
 **Stand-ins, not exact reproductions:**
 
@@ -245,6 +276,17 @@ you can render a subset during development.
   interfaces. They are not the original implementations. An exact third-party
   reproduction needs the official code or traces, and should not be presented
   otherwise.
+
+**Not implemented:**
+
+- The validation grid search of Table S3. Thresholds and weights are set in the
+  configuration.
+- The unconstrained-LLM ablation.
+- A white-box attacker that reads SPS's offline artifacts. `white_box` only
+  makes the simulated attacker adapt more sharply.
+- The cohort flag of the knowledge-reusability study.
+- A real validator score. The runner uses a placeholder that declines
+  linearly.
 
 ## License
 

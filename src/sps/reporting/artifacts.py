@@ -14,6 +14,8 @@ from matplotlib.patches import FancyArrowPatch, FancyBboxPatch
 
 from sps.defense.skills import SkillCatalog
 from sps.defense.strategies import ROLE_COSTS_MS, ROLE_FAMILIES, ROLE_NAMES
+from sps.metrics import paired_bootstrap
+from sps.types import Role
 
 PAPER_FIGURES = {
     "fig_adaptive.png",
@@ -21,7 +23,6 @@ PAPER_FIGURES = {
     "fig_complementarity_matrix.png",
     "fig_llm_backbone.png",
     "fig_reliability_heatmap.png",
-    "fig_typemix_recovery.png",
     "fig_intro_demand_v3.png",
     "fig_overview3.png",
 }
@@ -46,7 +47,15 @@ PAPER_TABLES = {
     "tab_sensitivity_combined.tex",
     "tab_simulator_transfer.tex",
     "tab_skill_catalogue.tex",
+    "tab_trigger_sensitivity.tex",
+    "tab_strategy_adaptivity.tex",
+    "tab_fpr.tex",
+    "tab_perseed.tex",
+    "tab_paired_bootstrap.tex",
+    "tab_surrogate_diagnostics.tex",
 }
+
+EPISODE = ["dataset", "victim", "attacker", "seed", "target"]
 
 
 def _read_records(root: Path, name: str) -> pd.DataFrame:
@@ -100,11 +109,15 @@ def _write_method_tables(tables: Path, written: list[Path]) -> None:
     role_rows = []
     for role, name in ROLE_NAMES.items():
         skills = ", ".join(sorted(ROLE_FAMILIES[role], key=lambda key: int(key[1:]))) or "--"
-        role_rows.append(
-            {"Role": name, "Code": role.value, "Skills": skills, "Cost (ms)": ROLE_COSTS_MS[role]}
-        )
+        if role == Role.TRUST_UPDATER:
+            skills, cost = "label propagation, trust update", "not charged"
+        else:
+            cost = f"{ROLE_COSTS_MS[role]:g}"
+        role_rows.append({"Role": name, "Code": role.value, "Skills": skills, "Charge (ms)": cost})
     path = tables / "tab_roles.tex"
-    _save_table(pd.DataFrame(role_rows), path, "The six SPS defender roles.", "tab:roles")
+    _save_table(
+        pd.DataFrame(role_rows), path, "Role skill families and family charge.", "tab:roles"
+    )
     written.append(path)
 
     notation = [
@@ -259,6 +272,82 @@ def _write_conceptual_figures(figures: Path, written: list[Path]) -> None:
     written.append(path)
 
 
+def _endpoints(frame: pd.DataFrame, groups: list[str]) -> pd.DataFrame:
+    """Mean F1 at the first and the last round of every group, and their difference."""
+    first = frame[frame["round"] == frame["round"].min()].groupby(groups)["f1"].mean()
+    last = frame[frame["round"] == frame["round"].max()].groupby(groups)["f1"].mean()
+    result = pd.DataFrame({"start": first, "end": last}).reset_index()
+    result["delta"] = result["end"] - result["start"]
+    return result
+
+
+def _proxy_correlation(frame: pd.DataFrame) -> float:
+    """Correlation between the windowed proxy F1 and true per-round F1, pooled over rounds."""
+    usable = frame.dropna(subset=["proxy_f1"])
+    if len(usable) < 3 or usable["proxy_f1"].nunique() < 2 or usable["f1"].nunique() < 2:
+        return float("nan")
+    return float(usable["proxy_f1"].astype(float).corr(usable["f1"].astype(float)))
+
+
+def _write_statistics(detection: pd.DataFrame, tables: Path, written: list[Path]) -> None:
+    """Per-seed results, paired bootstrap against MultiView, and App. D diagnostics."""
+    if not set(EPISODE).issubset(detection.columns):
+        return
+    episodes = detection.groupby([*EPISODE, "defense"], as_index=False)["f1"].mean()
+    perseed = (
+        episodes[episodes["defense"].isin(["sps", "multiview"])]
+        .groupby(["dataset", "victim", "attacker", "defense", "seed"], as_index=False)["f1"]
+        .mean()
+        .pivot(index=["dataset", "victim", "attacker", "defense"], columns="seed", values="f1")
+        .reset_index()
+    )
+    path = tables / "tab_perseed.tex"
+    _save_table(perseed, path, "Per-seed F1, mean over target items.", "tab:perseed")
+    written.append(path)
+
+    rows = []
+    wide = episodes.pivot(index=EPISODE, columns="defense", values="f1").reset_index()
+    if {"sps", "multiview"}.issubset(wide.columns):
+        for (dataset, attacker), group in wide.groupby(["dataset", "attacker"]):
+            stats = paired_bootstrap(group["sps"].tolist(), group["multiview"].tolist())
+            rows.append({"dataset": dataset, "attacker": attacker, **stats})
+    path = tables / "tab_paired_bootstrap.tex"
+    _save_table(
+        pd.DataFrame(rows, columns=["dataset", "attacker", "diff", "low", "high", "p"]),
+        path,
+        "SPS minus MultiView F1: paired episode bootstrap (10,000 resamples).",
+        "tab:paired_bootstrap",
+    )
+    written.append(path)
+
+    sps = detection[detection["defense"] == "sps"].dropna(subset=["surrogate_optimal"])
+    diagnostics = pd.DataFrame(
+        [
+            {
+                "rounds": len(sps),
+                "monotone_fraction": float(sps["surrogate_monotone"].astype(bool).mean())
+                if len(sps)
+                else float("nan"),
+                "greedy_to_optimal": float(
+                    (sps["surrogate_greedy"] / sps["surrogate_optimal"])[
+                        sps["surrogate_optimal"] > 0
+                    ].mean()
+                )
+                if len(sps)
+                else float("nan"),
+            }
+        ]
+    )
+    path = tables / "tab_surrogate_diagnostics.tex"
+    _save_table(
+        diagnostics,
+        path,
+        "Surrogate diagnostics: share of monotone rounds and greedy-to-optimal ratio of g_t.",
+        "tab:surrogate_diagnostics",
+    )
+    written.append(path)
+
+
 def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
     """Build every available publication artifact from raw records."""
     results, output = Path(results_dir), Path(output_dir)
@@ -287,23 +376,24 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
             modeled_cost_ms=("modeled_cost_ms", "mean"),
             wall_clock_ms=("wall_clock_ms", "mean"),
         )
-        for filename, columns, caption, label in [
-            (
-                "detection_performance.tex",
-                ["defense", "f1", "fpr", "hit_rate"],
-                "Detection and downstream recommendation performance.",
-                "tab:detection_performance",
-            ),
-            (
-                "compute_breakdown.tex",
-                ["defense", "modeled_cost_ms", "wall_clock_ms"],
-                "Modeled and measured per-round compute.",
-                "tab:compute_breakdown",
-            ),
-        ]:
-            path = tables / filename
-            _save_table(summary[columns], path, caption, label)
-            written.append(path)
+        path = tables / "detection_performance.tex"
+        _save_table(
+            summary[["defense", "f1", "fpr", "hit_rate"]],
+            path,
+            "Detection and downstream recommendation performance.",
+            "tab:detection_performance",
+        )
+        written.append(path)
+        fpr = detection[detection["defense"] != "none"].groupby("defense")["fpr"].mean()
+        path = tables / "tab_fpr.tex"
+        _save_table(
+            fpr.to_frame().T.reset_index(drop=True),
+            path,
+            "Realized FPR on evaluation episodes (cap alpha).",
+            "tab:fpr",
+        )
+        written.append(path)
+        _write_statistics(detection, tables, written)
         grouped_artifacts = [
             (
                 ["dataset", "attacker", "defense"],
@@ -364,15 +454,14 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
 
     adaptive = _read_records(results, "adaptive-robustness")
     if not adaptive.empty:
+        if "sh_variant" not in adaptive:
+            adaptive["sh_variant"] = pd.NA
+        main = adaptive[adaptive["sh_variant"].isna()].copy()
         path = figures / "adaptive_robustness.png"
-        adaptive["series"] = adaptive["defense"] + " / " + adaptive["knowledge"]
-        _line(adaptive, "round", "f1", "series", path, "Adaptive round", "Detection F1")
+        main["series"] = main["defense"] + " / " + main["knowledge"]
+        _line(main, "round", "f1", "series", path, "Adaptive round", "Detection F1")
         written.append(path)
-        summary = (
-            adaptive.groupby(["defense", "knowledge"], as_index=False)["f1"]
-            .agg(["first", "last"])
-            .reset_index()
-        )
+        summary = _endpoints(main, ["defense", "knowledge"])
         table = tables / "adaptive_robustness.tex"
         _save_table(
             summary,
@@ -381,14 +470,30 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
             "tab:adaptive_robustness",
         )
         written.append(table)
-        whitebox = (
-            adaptive.sort_values("round")
-            .groupby(["defense", "knowledge"], as_index=False)["f1"]
-            .last()
-        )
-        whitebox = whitebox.pivot(index="defense", columns="knowledge", values="f1").reset_index()
+        whitebox = summary.pivot(index="defense", columns="knowledge", values="end").reset_index()
         if {"black_box", "white_box"}.issubset(whitebox.columns):
             whitebox["delta"] = whitebox["white_box"] - whitebox["black_box"]
+        observable = adaptive[adaptive["sh_variant"].notna()]
+        if not observable.empty:
+            block = _endpoints(observable, ["sh_variant"]).rename(columns={"end": "black_box"})
+            block["firings"] = (
+                (
+                    observable.groupby(["sh_variant", *EPISODE])["sh_fired"]
+                    .sum()
+                    .groupby("sh_variant")
+                    .mean()
+                )
+                .reindex(block["sh_variant"])
+                .to_numpy()
+            )
+            block["proxy_true_corr"] = [
+                _proxy_correlation(observable[observable["sh_variant"] == variant])
+                for variant in block["sh_variant"]
+            ]
+            block = block.rename(columns={"sh_variant": "defense"})[
+                ["defense", "black_box", "firings", "proxy_true_corr"]
+            ]
+            whitebox = pd.concat([whitebox, block], ignore_index=True, sort=False)
         path = tables / "tab_robustness_whitebox.tex"
         _save_table(
             whitebox,
@@ -400,17 +505,42 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
 
     budget = _read_records(results, "budget-sensitivity")
     if not budget.empty:
-        averaged = budget.groupby(["budget_ms", "defense"], as_index=False)["f1"].mean()
+        averaged = budget.groupby(["budget_ms", "defense"], as_index=False)[
+            ["f1", "modeled_cost_ms", "wall_clock_ms"]
+        ].mean()
         path = figures / "budget_sensitivity.png"
         _line(averaged, "budget_ms", "f1", "defense", path, "Labor budget (ms)", "Detection F1")
+        written.append(path)
+        path = tables / "budget_sensitivity.tex"
+        _save_table(
+            averaged,
+            path,
+            "F1, modeled charge, and measured wall-clock by labor budget.",
+            "tab:budget_sensitivity",
+        )
+        written.append(path)
+
+    compute = _read_records(results, "compute-breakdown")
+    if not compute.empty:
+        stages = [column for column in compute if column.startswith("stage_")]
+        summary = compute.groupby("variant", as_index=False)[
+            ["modeled_cost_ms", "wall_clock_ms", *stages]
+        ].mean()
+        path = tables / "compute_breakdown.tex"
+        _save_table(
+            summary,
+            path,
+            "Per-stage wall-clock (ms) and modeled labor charge per round.",
+            "tab:compute_breakdown",
+        )
         written.append(path)
 
     ablation = _read_records(results, "component-ablation")
     if not ablation.empty:
         summary = (
-            ablation.groupby("variant", as_index=False)["f1"]
+            ablation.groupby(["dataset", "victim", "variant"], as_index=False)["f1"]
             .mean()
-            .sort_values("f1", ascending=False)
+            .sort_values(["dataset", "victim", "f1"], ascending=[True, True, False])
         )
         path = tables / "component_ablation.tex"
         _save_table(summary, path, "SPS component ablation.", "tab:component_ablation")
@@ -418,13 +548,7 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
 
     cross_cell = _read_records(results, "cross-cell-robustness")
     if not cross_cell.empty:
-        endpoints = (
-            cross_cell.sort_values("round")
-            .groupby(["dataset", "victim"])["f1"]
-            .agg(start="first", end="last")
-            .reset_index()
-        )
-        endpoints["delta"] = endpoints["end"] - endpoints["start"]
+        endpoints = _endpoints(cross_cell, ["dataset", "victim"])
         path = tables / "cross_cell_robustness.tex"
         _save_table(
             endpoints,
@@ -463,13 +587,45 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
         complementarity = profiles[profiles["kind"] == "complementarity"].pivot(
             index="skill", columns="other_skill", values="value"
         )
-        for frame, filename, title in [
-            (reliability, "reliability_heatmap.png", "Regime-conditional reliability"),
-            (complementarity, "complementarity_matrix.png", "Skill complementarity"),
+        order = [key for key in SkillCatalog() if key in reliability.index]
+        reliability = reliability.reindex(order).rename(columns=int)
+        complementarity = complementarity.reindex(index=order, columns=order)
+        for frame, filename, title, scale, xlabel in [
+            (
+                reliability,
+                "reliability_heatmap.png",
+                "Regime-conditional reliability",
+                {"vmin": 0, "vmax": 1, "cmap": "viridis", "label": "Detection ROC-AUC"},
+                "Target popularity quartile",
+            ),
+            (
+                complementarity,
+                "complementarity_matrix.png",
+                "Skill complementarity (score correlation)",
+                {
+                    "vmin": -1,
+                    "vmax": 1,
+                    "cmap": "RdBu_r",
+                    "label": "Pearson correlation of suspicion scores\n"
+                    "(lower = more complementary)",
+                },
+                "Skill",
+            ),
         ]:
             plt.figure(figsize=(7, 5))
-            sns.heatmap(frame, vmin=0, vmax=1, cmap="viridis", annot=frame.shape[1] <= 4)
+            sns.heatmap(
+                frame,
+                vmin=scale["vmin"],
+                vmax=scale["vmax"],
+                cmap=scale["cmap"],
+                annot=True,
+                fmt=".2f",
+                annot_kws={"fontsize": 10 if frame.shape[1] <= 4 else 7},
+                cbar_kws={"label": scale["label"]},
+            )
             plt.title(title)
+            plt.xlabel(xlabel)
+            plt.ylabel("Skill")
             plt.tight_layout()
             path = figures / filename
             plt.savefig(path, dpi=300)
@@ -503,21 +659,39 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
         )
         written.append(path)
 
-    recovery = _read_records(results, "attack-type-recovery")
-    if not recovery.empty:
-        matrix = recovery.pivot_table(
-            index="attack_type",
-            columns="predicted_type",
-            values="count",
-            aggfunc="sum",
-            fill_value=0,
+    triggers = _read_records(results, "trigger-sensitivity")
+    if not triggers.empty:
+        cells = triggers.groupby(["threshold", "attacker", "factor"], as_index=False)["f1"].mean()
+        summary = cells.groupby(["threshold", "attacker"], as_index=False)["f1"].agg(
+            low="min", high="max"
         )
-        plt.figure(figsize=(7, 5))
-        sns.heatmap(matrix, annot=True, fmt="g", cmap="Blues")
-        plt.tight_layout()
-        path = figures / "attack_type_recovery.png"
-        plt.savefig(path, dpi=300)
-        plt.close()
+        default = cells[cells["factor"] == 1.0][["threshold", "attacker", "f1"]]
+        summary = summary.merge(default.rename(columns={"f1": "default"}), how="left")
+        summary["range"] = summary["high"] - summary["low"]
+        path = tables / "tab_trigger_sensitivity.tex"
+        _save_table(
+            summary,
+            path,
+            "F1 range when each trigger threshold is scaled 0.5--2x.",
+            "tab:trigger_sensitivity",
+        )
+        written.append(path)
+
+    adaptivity = _read_records(results, "strategy-adaptivity")
+    if not adaptivity.empty:
+        adaptivity["agreement"] = adaptivity["strategy"] == adaptivity["reference_strategy"]
+        adaptivity["invalid"] = ~adaptivity["planner_valid"].astype(bool)
+        adaptivity["tda"] = adaptivity["strategy"] == "trust_decay_audit"
+        summary = adaptivity.groupby("planner", as_index=False)[
+            ["agreement", "invalid", "tda", "f1"]
+        ].mean()
+        path = tables / "tab_strategy_adaptivity.tex"
+        _save_table(
+            summary,
+            path,
+            "Reference-rule agreement, invalid-output rate, TDA share, and F1 by planner.",
+            "tab:strategy_adaptivity",
+        )
         written.append(path)
 
     backbone = _read_records(results, "backbone-sensitivity")
@@ -537,7 +711,8 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
     ]:
         frame = _read_records(results, experiment)
         if not frame.empty:
-            summary = frame.groupby(group, as_index=False)["f1"].mean()
+            frame["tda_fallback"] = frame["strategy"] == "trust_decay_audit"
+            summary = frame.groupby(group, as_index=False)[["f1", "tda_fallback"]].mean()
             path = tables / filename
             _save_table(
                 summary,
@@ -554,7 +729,6 @@ def build_report(results_dir: str | Path, output_dir: str | Path) -> list[Path]:
         (figures / "budget_sensitivity.png", figures / "fig_budget.png"),
         (figures / "reliability_heatmap.png", figures / "fig_reliability_heatmap.png"),
         (figures / "complementarity_matrix.png", figures / "fig_complementarity_matrix.png"),
-        (figures / "attack_type_recovery.png", figures / "fig_typemix_recovery.png"),
         (figures / "backbone_sensitivity.png", figures / "fig_llm_backbone.png"),
         (tables / "component_ablation.tex", tables / "tab_ablation.tex"),
         (tables / "compute_breakdown.tex", tables / "tab_compute_breakdown.tex"),

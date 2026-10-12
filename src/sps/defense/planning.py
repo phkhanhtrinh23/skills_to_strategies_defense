@@ -6,7 +6,7 @@ from typing import Protocol
 
 import numpy as np
 
-from sps.defense.strategies import STRATEGIES, Strategy, dispatch
+from sps.defense.strategies import STRATEGIES, Strategy, TriggerThresholds, dispatch
 from sps.types import RoundObservation
 
 
@@ -14,11 +14,36 @@ class Planner(Protocol):
     def choose(self, observation: RoundObservation) -> Strategy: ...
 
 
+# Allow-listed strategies the Planner may return (S1-S5); SH is an end-of-round check.
+ALLOWED = (
+    "honeypot_trap",
+    "reconnaissance_watch",
+    "volley_containment",
+    "stealth_reset_counter",
+    "trust_decay_audit",
+)
+
+
 class DeterministicPlanner:
     """Exact first-match dispatch policy from the method specification."""
 
+    def __init__(self, thresholds: TriggerThresholds | None = None):
+        self.thresholds = thresholds or TriggerThresholds()
+        self.last_valid = True
+
     def choose(self, observation: RoundObservation) -> Strategy:
-        return dispatch(observation)
+        return dispatch(observation, self.thresholds)
+
+
+class RandomStrategyPlanner:
+    """Ablation: a uniformly random allow-listed strategy each round."""
+
+    def __init__(self, seed: int = 0):
+        self.rng = np.random.default_rng(seed)
+        self.last_valid = True
+
+    def choose(self, observation: RoundObservation) -> Strategy:
+        return STRATEGIES[str(self.rng.choice(ALLOWED))]
 
 
 class OpenAICompatiblePlanner:
@@ -36,6 +61,7 @@ class OpenAICompatiblePlanner:
         temperature: float = 0.0,
         prompt_variant: str = "goal_focused",
         trace_style: str = "reflexion",
+        thresholds: TriggerThresholds | None = None,
     ):
         try:
             from openai import OpenAI
@@ -45,6 +71,8 @@ class OpenAICompatiblePlanner:
         self.temperature = temperature
         self.prompt_variant = prompt_variant
         self.trace_style = trace_style
+        self.thresholds = thresholds or TriggerThresholds()
+        self.last_valid = True
         self.client = OpenAI(
             base_url=base_url or os.getenv("OPENAI_BASE_URL"),
             api_key=api_key or os.getenv("OPENAI_API_KEY"),
@@ -56,10 +84,8 @@ class OpenAICompatiblePlanner:
             "round": observation.round_index,
             "progress": observation.round_index / max(1, observation.total_rounds),
             "new_interactions": int(delta.sum()),
-            "target_users": int(
-                np.count_nonzero(delta[:, sorted(observation.target_items)].sum(axis=1))
-            )
-            if observation.target_items
+            "focal_item_users": int(np.count_nonzero(delta[:, int(np.argmax(delta.sum(axis=0)))]))
+            if delta.size and delta.sum() > 0
             else 0,
             "bridge_hits": int(delta[:, sorted(observation.bridge_items)].sum())
             if observation.bridge_items
@@ -76,25 +102,29 @@ class OpenAICompatiblePlanner:
             "calculation": "Compare cumulative reliability, cost, and observable signal strength.",
             "expert_role": "Reason as a recommender-system security analyst.",
         }.get(self.prompt_variant, "Apply the published SPS dispatch rules.")
-        response = self.client.chat.completions.create(
-            model=self.model,
-            temperature=self.temperature,
-            response_format={"type": "json_object"},
-            messages=[
-                {
-                    "role": "system",
-                    "content": (
-                        f"{variant_instruction} Trace style: {self.trace_style}. "
-                        "Select exactly one SPS strategy using first-match priority: "
-                        "honeypot_trap, reconnaissance_watch, volley_containment, "
-                        "stealth_reset_counter, trust_decay_audit. Return JSON with key strategy."
-                    ),
-                },
-                {"role": "user", "content": json.dumps(signals)},
-            ],
-        )
-        content = response.choices[0].message.content or "{}"
-        key = json.loads(content).get("strategy")
-        if key not in STRATEGIES:
-            raise ValueError(f"planner returned an unsupported strategy: {key!r}")
-        return STRATEGIES[key]
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                temperature=self.temperature,
+                max_tokens=128,
+                response_format={"type": "json_object"},
+                messages=[
+                    {
+                        "role": "system",
+                        "content": (
+                            f"{variant_instruction} Trace style: {self.trace_style}. "
+                            "Select exactly one SPS strategy using first-match priority: "
+                            f"{', '.join(ALLOWED)}. Return JSON with key strategy."
+                        ),
+                    },
+                    {"role": "user", "content": json.dumps(signals)},
+                ],
+            )
+            content = response.choices[0].message.content or "{}"
+            key = json.loads(content).get("strategy")
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
+            key = None
+        # The Coordinator rejects malformed or out-of-library output and falls back to
+        # first-match dispatch; the invalid-output rate is reported in RQ5.
+        self.last_valid = key in ALLOWED
+        return STRATEGIES[key] if self.last_valid else dispatch(observation, self.thresholds)

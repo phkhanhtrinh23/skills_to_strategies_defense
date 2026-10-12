@@ -28,6 +28,9 @@ def preflight(config: dict[str, Any]) -> dict[str, list[str]]:
         for runs, path in calibration.get("profile_paths_by_runs", {}).items():
             if not Path(path).exists():
                 missing.append(f"calibrated Skill Profile JSON for {runs} runs")
+        for factor, path in calibration.get("profile_paths_loo", {}).items():
+            if not Path(path).exists():
+                missing.append(f"leave-one-out Skill Profile JSON for {factor}")
         if config["model"].get("backend") == "torch" and importlib.util.find_spec("torch") is None:
             missing.append("PyTorch benchmark extra")
         if config["defense"].get("planner") == "llm":

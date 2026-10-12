@@ -44,3 +44,26 @@ def bootstrap_ci(values: list[float], samples: int = 2000, seed: int = 0) -> tup
     rng = np.random.default_rng(seed)
     means = np.mean(rng.choice(array, size=(samples, len(array)), replace=True), axis=1)
     return float(np.quantile(means, 0.025)), float(np.quantile(means, 0.975))
+
+
+def paired_bootstrap(
+    treatment: list[float], control: list[float], samples: int = 10_000, seed: int = 0
+) -> dict[str, float]:
+    """Paired bootstrap over episodes (App. F).
+
+    Episodes are resampled jointly for the two defenders scored on the same attack
+    trace. Returns the mean difference, its 95% percentile interval, and the
+    one-sided p-value: the fraction of resamples with a difference <= 0.
+    """
+    difference = np.asarray(treatment, dtype=float) - np.asarray(control, dtype=float)
+    if len(difference) == 0:
+        return {"diff": float("nan"), "low": float("nan"), "high": float("nan"), "p": float("nan")}
+    rng = np.random.default_rng(seed)
+    index = rng.integers(0, len(difference), size=(samples, len(difference)))
+    means = difference[index].mean(axis=1)
+    return {
+        "diff": float(difference.mean()),
+        "low": float(np.quantile(means, 0.025)),
+        "high": float(np.quantile(means, 0.975)),
+        "p": float((means <= 0).mean()),
+    }

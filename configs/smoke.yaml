@@ -27,17 +27,17 @@ attack:
 defense:
   name: sps
   budget_ms: 80
-  workers: 6
   fpr_cap: 0.05
   trust_rate: 0.18
-  trust_threshold: 0.5
   window: 3
   drift_threshold: 0.08
+  audit_fraction: 0.05
   lambda_cost: 0.004
   lambda_overlap: 0.08
   planner: deterministic
 calibration:
-  runs: 4
+  runs: 5
+  rounds_per_run: 2
   batch_size: 40
 evaluation:
   top_k: 20

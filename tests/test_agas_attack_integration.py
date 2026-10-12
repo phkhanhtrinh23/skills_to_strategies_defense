@@ -31,10 +31,8 @@ def test_agas_attack_trace_runs_through_sps_defense():
 
     defense = SPSDefense(SPSConfig(budget_ms=80, fpr_cap=0.10))
     defense.calibrate([trace.observations[0]], [trace.labels[0]])
-    outputs = [
-        defense.run_round(observation, labels)
-        for observation, labels in zip(trace.observations, trace.labels)
-    ]
+    # Labels are evaluation-only: the defender never receives them.
+    outputs = [defense.run_round(observation) for observation in trace.observations]
     assert all(output.cost_ms <= 80 for output in outputs)
     final = detection_metrics(trace.labels[-1], outputs[-1].predictions, outputs[-1].scores)
     assert 0.0 <= final["f1"] <= 1.0
