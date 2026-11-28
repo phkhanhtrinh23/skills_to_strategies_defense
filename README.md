@@ -57,37 +57,6 @@ scripts/prepare_datasets.sh              # all three
 scripts/prepare_datasets.sh ml-100k      # or a subset
 ```
 
-It downloads into `data/downloads/` (skipping archives already there), checks each SHA-256 against the table below, converts the source format into a TSV with a header, verifies the user/item/interaction counts, and writes `data/raw/<dataset>/interactions.tsv` plus a `stats.json`.
-
-| Dataset | Archive | SHA-256 |
-|---|---|---|
-| ML-100K | `ml-100k.zip` | `50d2a982c66986937beb9ffb3aa76efe955bf3d5c6b761f4e3a7cd717c6a3229` |
-| ML-1M | `ml-1m.zip` | `a6898adb50b9ca05aa231689da44c217cb524e7ebd39d264c56e2832f2c54e20` |
-| Douban | `Semantic_Path.zip` | `eed869b1ebf16d9d3178a3885a3e056d51d4839292114a84edc8fbd6f791259d` |
-
-Offline, copy the archives into `data/downloads/` and run the same script, or convert one directly:
-
-```bash
-sps prepare-data --dataset douban --archive data/downloads/Semantic_Path.zip
-```
-
-`--no-verify` skips both checks (use only for a deliberately modified release). `PYTHON`, `DOWNLOAD_DIR` and `DATA_ROOT` override the interpreter and directories. `data/` is git-ignored; no dataset is redistributed here.
-
-### File format
-
-```text
-user_id   item_id   rating   timestamp
-196       242       3        881250949
-```
-
-Any CSV/TSV with `user_id` and `item_id` works. IDs are read as strings and mapped to dense indices in sorted order. `rating` is kept for reference but the loader binarizes interactions; `timestamp` is optional. To add a dataset, write `data/raw/<name>/interactions.tsv` and add `<name>` to `data.datasets`.
-
-### Douban notes
-
-- **No timestamps.** The loader falls back to row order (user ID, then item ID), so time-dependent skills see no real temporal signal.
-- **Larger attack budget:** `profile_budget_douban: 50`, versus 30 for MovieLens.
-- **Memory.** Interactions are dense user × item matrices — roughly 2 GB for Douban, 270 MB for ML-1M.
-
 ## Reproducing the paper
 
 ```bash
