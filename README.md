@@ -69,4 +69,4 @@ python scripts/build_report.py --results artifacts/results --output artifacts
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Datasets keep their original licenses.
+MIT. See [LICENSE](LICENSE).
